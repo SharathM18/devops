@@ -55,7 +55,7 @@ def main(cli_args: dict):
     logic(config=config, cli_args=cli_args, paths=input_paths)
 
 
-@app.command(name=SCRIPT_NAME)
+@app.command(name=SCRIPT_NAME, help="")
 def cli_args_collectors(
     # default string "INFO"
     log_level: str = typer.Option(

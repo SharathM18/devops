@@ -11,8 +11,8 @@ app = typer.Typer(
 
 
 # Router for script
-app.add_typer(script1, name="", help="")
-app.add_typer(script2, name="", help="")
+app.add_typer(script1)
+app.add_typer(script2)
 
 if __name__ == "__main__":
     app()
