@@ -9,6 +9,7 @@
 # Usage:       ./demo.sh
 # ==========================================================================================
 
+# Exit immediately on errors, undefined vars, and pipe failures
 set -euo pipefail
 
 # Get the absolute path of the directory

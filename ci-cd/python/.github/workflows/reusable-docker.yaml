@@ -1,0 +1,252 @@
+name: Reusable - Container Build, Scan, Push
+
+on:
+    workflow_call:
+        inputs:
+            # PR:   pr-123-abc4567
+            # Prod: v1.3.0
+            image-tag:
+                type: string
+                required: true
+
+            # Whether to sign the image after pushing.
+            # PR mode: false (DEV images don't need signing)
+            # Prod mode: true (PROD images must be signed)
+            sign:
+                type: boolean
+                default: false
+                required: false
+
+            # Target environment — used for tagging/labeling context.
+            environment:
+                type: string
+                default: dev
+                required: false
+
+        secrets:
+            # AWS IAM Role ARN that GitHub Actions will assume via OIDC.
+            # Format: arn:aws:iam::123456789:role/github-actions-role
+            AWS_ROLE_ARN:
+                required: true
+            # AWS region where your ECR registry lives.
+            # Example: us-east-1
+            AWS_REGION:
+                required: true
+            # Your ECR registry URL.
+            # Where the image is stored
+            # Format: 123456789.dkr.ecr.us-east-1.amazonaws.com
+            ECR_REGISTRY:
+                required: true
+            # Your ECR repository name. Example: myapp
+            ECR_REPOSITORY:
+                required: true
+
+# id-token: write is REQUIRED for OIDC authentication with AWS.
+# Without this, GitHub cannot generate the OIDC token.
+permissions:
+    id-token: write # Generate OIDC token for AWS auth + Cosign signing
+    contents: read
+    security-events: write # Upload SARIF to GitHub Security tab
+
+jobs:
+    container-build-scan-push:
+        name: Docker Build, Scan, Push${{ inputs.sign && ', Sign' || '' }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+
+        steps:
+            - name: Checkout Source Code
+              uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+              with:
+                  fetch-depth: 1
+
+            # --------------------------------------------------------
+            # AWS Authentication via OIDC
+            #
+            # One-time AWS setup required:
+            # 1. Create IAM OIDC Identity Provider for GitHub
+            # 2. Create IAM Role with trust policy allowing GitHub
+            # 3. Attach ECR push permissions to that role
+            # --------------------------------------------------------
+            - name: Configure AWS Credentials via OIDC
+              uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e067cf81034c3fd # v4.0.2
+              with:
+                  role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+                  aws-region: ${{ secrets.AWS_REGION }}
+                  # Token will be valid for 1 hour — more than enough for this job
+
+            # --------------------------------------------------------
+            # Login to Amazon ECR
+            # Uses the temporary credentials from OIDC auth above.
+            # Outputs the registry URL for use in later steps.
+            # --------------------------------------------------------
+            - name: Login to Amazon ECR
+              id: ecr-login
+              uses: aws-actions/amazon-ecr-login@062b18b96a7aff071d4dc91bc00c4c1a7945b076 # v2.0.1
+
+            - name: Set Full Image Reference
+              id: image-ref
+              shell: bash
+              run: |
+                  IMAGE="${{ secrets.ECR_REGISTRY }}/${{ secrets.ECR_REPOSITORY }}:${{ inputs.image-tag }}"
+                  echo "full-image=${IMAGE}" >> $GITHUB_OUTPUT
+                  echo "Building image: ${IMAGE}"
+
+            # Build Docker Image
+            - name: Build Docker Image
+              shell: bash
+              run: |
+                  docker build \
+                    -f Dockerfile \
+                    --tag ${{ steps.image-ref.outputs.full-image }} \
+                    --label "org.opencontainers.image.revision=${{ github.sha }}" \
+                    --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+                    --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                    --label "org.opencontainers.image.version=${{ inputs.image-tag }}" \
+                    --label "pipeline.url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+                    --label "pipeline.environment=${{ inputs.environment }}" \
+                    .
+
+            - name: Install Trivy
+              shell: bash
+              run: |
+                  # Exit immediately on errors, undefined vars, and pipe failures
+                  set -euo pipefail
+
+                  TRIVY_VERSION="0.66.0"
+
+                  curl -sSL \
+                      "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+                      -o trivy.tar.gz
+
+                  tar -xzf trivy.tar.gz trivy
+
+                  chmod +x trivy
+
+                  mkdir -p "${HOME}/.local/bin"
+
+                  mv trivy "${HOME}/.local/bin/trivy"
+
+                  echo "${HOME}/.local/bin" >> "$GITHUB_PATH"
+
+                  trivy --version
+
+            - name: Trivy Image Scan - Generate SARIF and JSON Report
+              id: trivy-image
+              shell: bash
+              run: |
+                  # Do NOT auto-exit on command failure
+                  set +e
+
+                  trivy image \
+                    --severity HIGH,CRITICAL \
+                    --format sarif \
+                    --output trivy-image.sarif \
+                    --exit-code 0 \
+                    "${{ steps.image-ref.outputs.full-image }}"
+
+                  # Status of the last CMD
+                  EXIT_CODE=$?
+
+                  echo "exitcode=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
+
+                  # JSON for artifact
+                  trivy image \
+                    --severity HIGH,CRITICAL \
+                    --format json \
+                    --output trivy-image.json \
+                    --exit-code 1 \
+                    "${{ steps.image-ref.outputs.full-image }}"
+
+                  # Regardless of Trivy result, mark THIS step as successful.
+                  exit 0
+
+            - name: Upload Trivy Image SARIF to GitHub Security Tab
+              if: always() && hashFiles('trivy-image.sarif') != ''
+              uses: github/codeql-action/upload-sarif@45775bd8235c68ba998cffa5171334d58593da47 # v3.28.15
+              with:
+                  sarif_file: trivy-image.sarif
+                  category: trivy-image-scan
+
+            - name: Upload Trivy Image JSON Report as Artifact
+              if: always() && hashFiles('trivy-image.json') != ''
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+              with:
+                  name: trivy-image-report
+                  path: trivy-image.json
+                  retention-days: 90
+
+            - name: Install Syft
+              shell: bash
+              run: |
+                  # Exit immediately on errors, undefined vars, and pipe failures
+                  set -euo pipefail
+
+                  SYFT_VERSION="1.44.0"
+
+                  curl -sSL \
+                    "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz" \
+                    -o syft.tar.gz
+
+                  tar -xzf syft.tar.gz syft
+
+                  chmod +x syft
+
+                  mkdir -p "${HOME}/.local/bin"
+
+                  mv syft "${HOME}/.local/bin/syft"
+
+                  echo "${HOME}/.local/bin" >> "$GITHUB_PATH"
+
+                  syft version
+
+            - name: Generate SBOM — SPDX and CycloneDX Format
+              shell: bash
+              run: |
+                  syft "${{ steps.image-ref.outputs.full-image }}" \
+                    --output spdx-json \
+                    --file sbom.spdx.json
+                  echo "✅ SPDX SBOM generated"
+
+                  syft "${{ steps.image-ref.outputs.full-image }}" \
+                    --output cyclonedx-json \
+                    --file sbom.cyclonedx.json
+                  echo "✅ CycloneDX SBOM generated"
+
+            - name: Upload SBOM as Artifact
+              if: always() && hashFiles('sbom.spdx.json') != '' && hashFiles('sbom.cyclonedx.json') != ''
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              with:
+                  name: sbom-reports
+                  path: |
+                      sbom.spdx.json
+                      sbom.cyclonedx.json
+                  # SBOM is long-term compliance evidence
+                  retention-days: 365
+
+            - name: Push Docker Image to ECR
+              shell: bash
+              run: |
+                  docker push ${{ steps.image-ref.outputs.full-image }}
+                  echo "✅ Image pushed: ${{ steps.image-ref.outputs.full-image }}"
+
+            # --------------------------------------------------------
+            # Sign Docker Image (PRODUCTION ONLY)
+            # Only runs when sign=true (prod pipeline only)
+            # --------------------------------------------------------
+            - name: Install Cosign for Image Signing
+              if: inputs.sign == true
+              uses: sigstore/cosign-installer@3454372f43399081ed03b604cb2d021dabca52bb # v3.8.2
+
+            - name: Sign Docker Image with Cosign (Keyless)
+              if: inputs.sign == true
+              shell: bash
+              run: |
+                  cosign sign --yes ${{ steps.image-ref.outputs.full-image }}
+
+            - name: Print Final Image Reference
+              run: |
+                  echo "✅ Image ready: ${{ steps.image-ref.outputs.full-image }}"
+                  if [ "${{ inputs.sign }}" == "true" ]; then
+                    echo "✅ Image signed with Cosign (keyless)"
+                  fi

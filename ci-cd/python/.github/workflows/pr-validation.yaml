@@ -1,0 +1,84 @@
+name: PR - Validation Pipeline
+
+on:
+    pull_request:
+        branches: ["main"]
+        types: [opened, synchronize, reopened]
+        # Path filtering (Only trigger for specific file changes)
+        paths:
+            - "src/**"
+            - "tests/**"
+            - "Dockerfile"
+            - ".github/workflows/**"
+
+# Cancel previous run for same PR when new commit is pushed.
+concurrency:
+    group: pr-validation-${{ github.ref }}
+    cancel-in-progress: true
+
+# Declare all permissions needed across all jobs.
+permissions:
+    contents: read # Checkout code
+    pull-requests: write # Post PR comment
+    security-events: write # Upload SARIF to Security tab
+    id-token: write # OIDC auth for AWS + Cosign
+
+jobs:
+    secret-scan:
+        name: Secret Scan
+        uses: ./.github/workflows/reusable-secret-scan.yaml
+        secrets:
+            GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+
+    testing:
+        name: Testing and Coverage
+        needs: [secret-scan]
+        uses: ./.github/workflows/reusable-testing.yaml
+        with:
+            python-version: "3.11"
+            uv-version: "0.11.16"
+            # Minimum coverage % required. Pipeline fails if below this.
+            coverage-threshold: 80
+
+    static-analysis:
+        name: Static Analysis
+        needs: [secret-scan, testing]
+        uses: ./.github/workflows/reusable-static-analysis.yaml
+        with:
+            python-version: "3.11"
+            uv-version: "0.11.16"
+        secrets:
+            SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+            SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+    container-build-and-scan:
+        name: Container Build, Scan, Push
+        needs: [secret-scan, static-analysis, testing]
+        uses: ./.github/workflows/reusable-docker.yaml
+        with:
+            image-tag: pr-${{ github.event.pull_request.number }}-${{ github.sha }}
+            sign: false # DEV images are NOT signed
+            environment: dev # Target environment — used for tagging/labeling context.
+
+    update-dev-manifest:
+        name: Update DEV Manifest in Infra-Live
+        needs: [container-build-and-scan]
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        if: github.event_name == 'pull_request'
+        # steps:
+
+    report-summary:
+        name: PR Report Summary
+        needs: [secret-scan, static-analysis, testing, container-build-and-scan]
+        # Always run — even if previous jobs failed.
+        # Reviewer needs the summary regardless of outcome.
+        if: always()
+        uses: ./.github/workflows/reusable-report-summary.yaml
+        with:
+            image-tag: pr-${{ github.event.pull_request.number }}-${{ github.sha }}
+
+            secret-scan-status: ${{ needs.secret-scan.result }}
+            testing-status: ${{ needs.testing.result }}
+            static-analysis-status: ${{ needs.static-analysis.result }}
+            container-build-and-scan-status: ${{ needs.container-build-and-scan.result }}
