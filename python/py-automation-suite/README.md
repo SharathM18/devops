@@ -76,6 +76,8 @@ automate script2 \
 | Paramiko       | SSH remote server automation     |
 | Typer          | CLI application development      |
 | PyYAML         | YAML file parsing                |
+| orjson         | JSON file parsing (ultra-fast, third-party library, and It natively handles Datetime, UUID, and NumPy object)               |
+| csv or pandas         | CSV file parsing                |
 | Ruff           | Linting and formatting           |
 | Mypy           | Static type checking             |
 | Pre-commit     | Git hook automation              |
