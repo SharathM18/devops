@@ -85,3 +85,4 @@ automate script2 \
 | pathlib        | Object-oriented filesystem paths |
 | pyproject.toml | Package Building                 |
 | uv / venv      | Virtual Environment              |
+|shiv|to make Package/ binaries with deps|
