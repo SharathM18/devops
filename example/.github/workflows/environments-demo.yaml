@@ -1,0 +1,48 @@
+name: GitHub Actions Environments Demo
+
+on:
+  push:
+    branches:
+      - "feature/**"
+      - develop
+      - main
+
+jobs:
+  build-job:
+    name: Build & Publish Image
+    runs-on: ubuntu-latest
+    # ...
+
+  deploy-dev-job:
+    name: Deploy to Development
+    if: github.ref_name == 'develop'
+    needs: build-job
+    runs-on: ubuntu-latest
+    environment: dev
+
+    steps:
+      - name: Display Branch Information
+        run: |
+          echo "Branch : ${{ github.ref_name }}"
+
+      - name: Display Environment Configuration
+        run: |
+          echo "Application URL : ${{ vars.APP_URL }}"
+          echo "Debug Mode      : ${{ vars.DEBUG_MODE }}"
+
+  deploy-prod-job:
+    name: Deploy to Production
+    if: github.ref_name == 'main'
+    needs: build-job
+    runs-on: ubuntu-latest
+    environment: prod
+
+    steps:
+      - name: Display Branch Information
+        run: |
+          echo "Branch : ${{ github.ref_name }}"
+
+      - name: Display Environment Configuration
+        run: |
+          echo "Application URL : ${{ vars.APP_URL }}"
+          echo "Debug Mode      : ${{ vars.DEBUG_MODE }}"

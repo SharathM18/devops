@@ -1,8 +1,0 @@
-default:
-  log_level: "DEBUG"
-
-script1:
-  log_level: "INFO"
-
-script2:
-  log_level: "ERROR"
