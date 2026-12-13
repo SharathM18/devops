@@ -1,0 +1,26 @@
+ci.yml handles application build, linting, and testing workflows.
+deployment.yml manages staging or production deployment automation.
+release.yml handles release packaging and publishing operations.
+security-scan.yml executes vulnerability and dependency scanning workflows.
+
+
+1. Create a Private DockerHub Repository
+2. Create a DockerHub Access Token (Profile Icon → Account Settings → Personal Access Tokens → Generate New Token)
+3. Store DockerHub Credentials in GitHub Secrets
+
+
+
+1. General-Purpose Functions
+contains()
+startsWith()
+endsWith()
+format()
+join()
+hashFiles()
+fromJSON()
+toJSON()
+2. Status Check Functions
+success()
+failure()
+always()
+cancelled()

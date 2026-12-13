@@ -1,9 +1,3 @@
-# CI Application Pipeline
-
-## [Custom Scripts](../custom-scripts)
-
-1. How to Get SHA for Any GitHub Action: [get-github-action-sha.sh](../custom-scripts/get-github-action-sha.sh)
-
 ## Tools Setup
 
 ### Decision rules for tools setup
