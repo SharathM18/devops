@@ -1,0 +1,27 @@
+name: "Secret Scan (Gitleaks)"
+description: "Scans PR commits for leaked secrets using Gitleaks with automatic SARIF artifact & summary"
+
+inputs:
+  github-token:
+    description: "Built-in GITHUB_TOKEN used by Gitleaks to determine PR commit range"
+    required: true
+  gitleaks-license:
+    description: "Gitleaks license key (mandatory for GitHub Organization repositories)"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run Gitleaks Secret Scan
+      uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        # Mandatory when running inside a GitHub Organization (free only on personal user accounts and license key available at gitleaks.io)
+        GITLEAKS_LICENSE: ${{ inputs.gitleaks-license }}
+        # Writes findings table to the Workflow Run Summary page
+        GITLEAKS_ENABLE_SUMMARY: "true"
+        # Posts inline review comments on the PR diff
+        GITLEAKS_ENABLE_COMMENTS: "true"
+        # Automatically uploads 'results.sarif' under Run Artifacts when secrets are found
+        GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "true"

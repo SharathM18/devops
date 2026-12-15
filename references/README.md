@@ -185,8 +185,7 @@
 ```yaml
 # Cancel previous run for same PR when new commit is pushed.
 concurrency:
-  concurrency:
-  group: concurrency-${{ github.ref_name }}
+  group: pr-validation-${{ github.ref }}
   cancel-in-progress: true
 ```
 

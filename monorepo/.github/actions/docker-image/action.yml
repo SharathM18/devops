@@ -1,0 +1,140 @@
+name: "Docker Hub Build, Scan, Push & Promote"
+description: "Manages Docker Hub image lifecycle: PR verify, Dev build-scan-push, and Prod zero-rebuild promotion"
+
+inputs:
+  mode:
+    description: "Lifecycle stage: verify (PR dry-run), build-push (dev), or promote (prod re-tag)"
+    required: true
+  image-name:
+    description: "Docker Hub repository name without username (e.g., xyz-backend)"
+    required: true
+  context:
+    description: "Docker build context directory relative to repo root (not needed for promote)"
+    required: false
+    default: "."
+  source-tag:
+    description: "PR tag (pr-42) for verify, or immutable commit tag (sha-a1b2c3d) for build-push & promote"
+    required: true
+  target-tags:
+    description: "Comma-separated tags to publish (e.g., sha-a1b2c3d,develop-latest or v1.0.0,prod-latest)"
+    required: false
+    default: ""
+  dockerhub-username:
+    description: "Docker Hub username or organization (required for build-push and promote)"
+    required: false
+    default: ""
+  dockerhub-token:
+    description: "Docker Hub Personal Access Token (required for build-push and promote)"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    # Fail fast if credentials or target tags are missing in CD modes
+    - name: Validate Inputs
+      shell: bash
+      run: |
+        if [[ "${{ inputs.mode }}" != "verify" && "${{ inputs.mode }}" != "build-push" && "${{ inputs.mode }}" != "promote" ]]; then
+          echo "::error::Invalid mode '${{ inputs.mode }}'. Expected: verify, build-push, or promote."
+          exit 1
+        fi
+
+        if [[ "${{ inputs.mode }}" != "verify" ]]; then
+          if [[ -z "${{ inputs.dockerhub-username }}" || -z "${{ inputs.dockerhub-token }}" || -z "${{ inputs.target-tags }}" ]]; then
+            echo "::error::dockerhub-username, dockerhub-token, and target-tags are required for mode '${{ inputs.mode }}'."
+            exit 1
+          fi
+        fi
+
+    - name: Setup Docker Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+    # Authenticate to Docker Hub (skipped on PR verify; auto-logs out at job end)
+    - name: Login to Docker Hub
+      if: inputs.mode != 'verify'
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        username: ${{ inputs.dockerhub-username }}
+        password: ${{ inputs.dockerhub-token }}
+
+    # Resolve full Docker Hub image name (<username>/<image-name>)
+    - name: Resolve Docker Hub Image Name
+      id: meta
+      shell: bash
+      run: |
+        echo "repo=${{ inputs.dockerhub-username }}/${{ inputs.image-name }}" >> "$GITHUB_OUTPUT"
+
+    # =========================================================================
+    # MODE 1: PR VERIFICATION (Build locally without pushing + Trivy CVE scan)
+    # =========================================================================
+    - name: Build Local Image for PR Verification
+      if: inputs.mode == 'verify'
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: ${{ inputs.context }}
+        load: true
+        push: false
+        tags: ${{ inputs.image-name }}:${{ inputs.source-tag }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+    - name: Scan Local PR Image with Trivy
+      if: inputs.mode == 'verify'
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        image-ref: ${{ inputs.image-name }}:${{ inputs.source-tag }}
+        format: "table"
+        exit-code: "1"
+        ignore-unfixed: true
+        vuln-type: "os,library"
+        severity: "CRITICAL,HIGH"
+
+    # =========================================================================
+    # MODE 2: DEV MERGE (Build locally -> Trivy CVE gate -> Push to Docker Hub)
+    # =========================================================================
+    - name: Build Local Image Before Docker Hub Push
+      if: inputs.mode == 'build-push'
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: ${{ inputs.context }}
+        load: true
+        push: false
+        tags: ${{ steps.meta.outputs.repo }}:${{ inputs.source-tag }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+    - name: Scan Image with Trivy Before Push
+      if: inputs.mode == 'build-push'
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        image-ref: ${{ steps.meta.outputs.repo }}:${{ inputs.source-tag }}
+        format: "table"
+        exit-code: "1"
+        ignore-unfixed: true
+        vuln-type: "os,library"
+        severity: "CRITICAL,HIGH"
+
+    - name: Push Verified Tags to Docker Hub
+      if: inputs.mode == 'build-push'
+      shell: bash
+      run: |
+        IFS=',' read -ra TAGS <<< "${{ inputs.target-tags }}"
+        for tag in "${TAGS[@]}"; do
+          docker tag "${{ steps.meta.outputs.repo }}:${{ inputs.source-tag }}" "${{ steps.meta.outputs.repo }}:${tag}"
+          docker push "${{ steps.meta.outputs.repo }}:${tag}"
+        done
+
+    # =========================================================================
+    # MODE 3: PROD PROMOTION (Re-tag existing Docker Hub digest — ZERO rebuild)
+    # =========================================================================
+    - name: Promote Existing Image Digest to Prod Tags
+      if: inputs.mode == 'promote'
+      shell: bash
+      run: |
+        IFS=',' read -ra TAGS <<< "${{ inputs.target-tags }}"
+        for tag in "${TAGS[@]}"; do
+          docker buildx imagetools create \
+            -t "${{ steps.meta.outputs.repo }}:${tag}" \
+            "${{ steps.meta.outputs.repo }}:${{ inputs.source-tag }}"
+        done

@@ -1,0 +1,65 @@
+name: CD Deploy Develop
+
+on:
+  push:
+    branches:
+      - develop
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: cd-dev-deploy
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Generate Immutable Image Tag
+    runs-on: ubuntu-latest
+    outputs:
+      sha_tag: ${{ steps.tag.outputs.sha_tag }}
+    steps:
+      - id: tag
+        shell: bash
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "sha_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+  build-and-push:
+    name: Build & Push (${{ matrix.component }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        component: [backend, frontend]
+    steps:
+      - uses: actions/checkout@<COMMIT_SHA> # v4
+
+      - uses: ./.github/actions/docker-image
+        with:
+          mode: "build-push"
+          registry-type: ${{ vars.REGISTRY_TYPE || 'dockerhub' }}
+          image-name: "xyz-${{ matrix.component }}"
+          context: "./${{ matrix.component }}"
+          source-tag: ${{ needs.prepare.outputs.sha_tag }}
+          target-tags: "${{ needs.prepare.outputs.sha_tag }},dev-latest"
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
+          aws-role-arn: ${{ secrets.CLOUD_ROLE_ARN }}
+
+  deploy-dev:
+    name: Deploy to Develop
+    needs: [prepare, build-and-push]
+    runs-on: ubuntu-latest
+    environment: develop
+    steps:
+      - uses: actions/checkout@<COMMIT_SHA> # v4
+
+      - name: Deploy Develop Release
+        shell: bash
+        run: |
+          chmod +x deploy/scripts/deploy.sh
+          ./deploy/scripts/deploy.sh develop "${{ needs.prepare.outputs.sha_tag }}"

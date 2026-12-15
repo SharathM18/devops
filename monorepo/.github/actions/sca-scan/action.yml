@@ -1,0 +1,46 @@
+name: "Dependency Vulnerability Scan (SCA)"
+description: "Scans language deps. files for known CVEs using Trivy"
+
+inputs:
+  target-dir:
+    description: "Directory to scan relative to repo root (e.g., backend or frontend)"
+    required: true
+  severity:
+    description: "Comma-separated severities that fail the build"
+    required: false
+    default: "CRITICAL,HIGH"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run Trivy Filesystem SCA Scan
+      uses: aquasecurity/trivy-action@<COMMIT_SHA> # v0.36.0
+      with:
+        scan-type: "fs"
+        scan-ref: ${{ inputs.target-dir }}
+        format: "table"
+        exit-code: "1"
+        ignore-unfixed: true
+        vuln-type: "library"
+        severity: ${{ inputs.severity }}
+
+    - name: Export SCA SARIF Report on Failure
+      if: failure()
+      uses: aquasecurity/trivy-action@<COMMIT_SHA> # v0.36.0
+      with:
+        scan-type: "fs"
+        scan-ref: ${{ inputs.target-dir }}
+        format: "sarif"
+        output: "trivy-sca-results.sarif"
+        exit-code: "0"
+        ignore-unfixed: true
+        vuln-type: "library"
+        severity: ${{ inputs.severity }}
+
+    - name: Upload SCA SARIF Artifact
+      if: failure()
+      uses: actions/upload-artifact@<COMMIT_SHA> # v4
+      with:
+        name: trivy-sca-${{ inputs.target-dir }}.sarif
+        path: trivy-sca-results.sarif
+        retention-days: 90

@@ -1,0 +1,19 @@
+# 1. Identity (no sonar.organization on self-hosted SonarQube Server)
+sonar.projectKey=unique_key
+sonar.projectName=Backend (Go)
+
+# 2. Source & Test Directories (relative to backend/)
+sonar.sources=.
+sonar.tests=.
+
+# 3. Test File Matching
+sonar.test.inclusions=**/*_test.go
+
+# 4. Exclusions
+sonar.exclusions=**/*_test.go,**/vendor/**,**/bin/**,**/mocks/**
+
+# 5. Coverage Report Path (reads unit + integration coverage without manual merge)
+sonar.go.coverage.reportPaths=coverage-unit.out,coverage-integration.out
+
+# 6. Encoding
+sonar.sourceEncoding=UTF-8

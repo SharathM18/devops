@@ -1,0 +1,323 @@
+name: CI PR Validation
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - main
+
+# Declare all permissions needed across all jobs.
+permissions:
+  contents: read
+
+# Cancel previous run for same PR when new commit is pushed.
+concurrency:
+  group: pr-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+# Centralized static configuration (never place secrets.* and vars.* here)
+env:
+  BACKEND_DIR: "backend"
+  FRONTEND_DIR: "frontend"
+  GO_VERSION: "1.24"
+  NODE_VERSION: "22"
+  GOLANGCI_LINT_VERSION: "v2.13"
+  BACKEND_IMAGE_NAME: "xyz-backend"
+
+jobs:
+  # Job 1: Path-based change detection.
+  changes:
+    name: Detect Changed Components
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            # Run Backend CI when Go app code OR shared CI/CD definitions change
+            backend:
+              - 'backend/**'
+              - '.github/**'
+
+            # Run Frontend CI when React/Vite code OR shared CI/CD definitions change
+            frontend:
+              - 'frontend/**'
+              - '.github/**'
+
+  # Job 2: Runs unconditionally on every PR.
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/secret-scan
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          gitleaks-license: ${{ secrets.GITLEAKS_LICENSE }}
+
+  # Job 3: Backend CI
+  backend-ci:
+    name: Backend CI
+    needs: [secret-scan, changes]
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-runtime
+        with:
+          language: "go"
+          version: ${{ env.GO_VERSION }}
+          # Always pass the path relative to the repository root.
+          working-directory: ${{ env.BACKEND_DIR }}
+
+      - name: Download and Verify Dependencies
+        working-directory: ${{ env.BACKEND_DIR }}
+        run: |
+          go mod download
+          go mod verify
+          # Or via Taskfile: task deps
+
+      - name: Run Dependency Vulnerability Scan (SCA)
+        uses: ./.github/actions/sca-scan
+        with:
+          target-dir: ${{ env.BACKEND_DIR }}
+
+      # If language have dedicated linting action -> go ahead and use; If not -> run native command.
+
+      # Installs golangci-lint binary & restores cache (does NOT run lint because install-only: true)
+      - name: Install Golangci-lint & Restore Cache
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: ${{ env.BACKEND_DIR }}
+          install-only: true
+
+      # Executes the linter installed above
+      - name: Run Static Linting
+        working-directory: ${{ env.BACKEND_DIR }}
+        run: |
+          golangci-lint run --path-mode=abs ./...
+          # Or via Taskfile: task lint
+
+      - name: Run Unit Tests & Coverage (backend/coverage-unit.out)
+        working-directory: ${{ env.BACKEND_DIR }}
+        run: |
+          go test -v -race -coverprofile=coverage-unit.out ./...
+          # Or via Taskfile: task test:unit
+
+      - name: Run Integration Tests & Coverage (backend/coverage-integration.out)
+        working-directory: ${{ env.BACKEND_DIR }}
+        run: |
+          go test -v -race -tags=integration -coverprofile=coverage-integration.out ./...
+          # Or via Taskfile: task test:integration
+
+      # SonarQube Cloud Static Analysis & Quality Gate (blocks PR if quality gate fails)
+      - name: Run SonarQube Cloud Scan
+        uses: ./.github/actions/sonarqube-scan
+        with:
+          project-dir: ${{ env.BACKEND_DIR }}
+          sonarqube-token: ${{ secrets.SONARQUBE_TOKEN }}
+          # sonarqube-host-url: ${{ vars.SONARQUBE_HOST_URL }}
+          # sonarqube-root-cert: ""
+          # skip-signature-verification: ""
+
+      # Build locally without pushing + Trivy CVE scan
+      - name: Verify Docker Image & Scan CVEs
+        uses: ./.github/actions/docker-image
+        with:
+          mode: "verify"
+          image-name: ${{ env.BACKEND_IMAGE_NAME }}
+          context: ./${{ env.BACKEND_DIR }}
+          source-tag: "pr-${{ github.event.pull_request.number }}"
+
+  # Job 4: Frontend CI
+  frontend-ci:
+    name: Frontend CI (React Vite)
+    needs: [secret-scan, changes]
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-runtime
+        with:
+          language: "node"
+          version: ${{ env.NODE_VERSION }}
+          # Always pass the path relative to the repository root.
+          working-directory: ${{ env.FRONTEND_DIR }}
+
+      - name: Download and Verify Dependencies
+        working-directory: ${{ env.FRONTEND_DIR }}
+        run: |
+          npm ci
+          # Or via Taskfile: task deps
+
+      - name: Run Dependency Vulnerability Scan (SCA)
+        uses: ./.github/actions/sca-scan
+        with:
+          target-dir: ${{ env.FRONTEND_DIR }}
+
+      # If language have dedicated linting action -> go ahead and use; If not -> run native command.
+
+      - name: Run Static Linting
+        working-directory: ${{ env.FRONTEND_DIR }}
+        run: |
+          npm run lint
+          # Or via Taskfile: task lint
+
+      - name: Run Unit Tests & Coverage (frontend/coverage/unit/lcov.info)
+        working-directory: ${{ env.FRONTEND_DIR }}
+        run: |
+          npm run test:unit -- --coverage --coverage.reportsDirectory=coverage/unit
+          # Or via Taskfile: task test:unit
+
+      - name: Run Integration Tests & Coverage (frontend/coverage/integration/lcov.info)
+        working-directory: ${{ env.FRONTEND_DIR }}
+        run: |
+          npm run test:integration -- --coverage --coverage.reportsDirectory=coverage/integration
+          # Or via Taskfile: task test:integration
+
+      # SonarQube Cloud Static Analysis & Quality Gate (blocks PR if quality gate fails)
+      - uses: ./.github/actions/sonarqube-scan
+        with:
+          project-dir: ${{ env.FRONTEND_DIR }}
+          sonarqube-token: ${{ secrets.SONARQUBE_TOKEN }}
+          # sonarqube-host-url: ${{ vars.SONARQUBE_HOST_URL }}
+          # sonarqube-root-cert: ""
+          # skip-signature-verification: ""
+
+      # Verify static bundle compiles cleanly (actual S3 upload runs in CD workflows after merge)
+      - name: Build Production Bundle (Verify Static Assets)
+        working-directory: ${{ env.FRONTEND_DIR }}
+        run: |
+          npm run build
+          # Or via Taskfile: task build
+
+  # Job 5: Final Required Status Check for protect-develop & protect-main Rulesets.
+  ci-gate:
+    name: ci-gate
+    needs: [changes, secret-scan, backend-ci, frontend-ci]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # Required to post/update the summary comment on the PR
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_TITLE: ${{ github.event.pull_request.title }}
+      PR_URL: ${{ github.event.pull_request.html_url }}
+      HEAD_REF: ${{ github.head_ref }}
+      BASE_REF: ${{ github.base_ref }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      ACTOR: ${{ github.actor }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      CHANGES_RESULT: ${{ needs.changes.result }}
+      BACKEND_CHANGED: ${{ needs.changes.outputs.backend }}
+      FRONTEND_CHANGED: ${{ needs.changes.outputs.frontend }}
+      SECRET_RESULT: ${{ needs.secret-scan.result }}
+      BACKEND_RESULT: ${{ needs.backend-ci.result }}
+      FRONTEND_RESULT: ${{ needs.frontend-ci.result }}
+    steps:
+      - name: Evaluate Required Checks & Publish PR Summary
+        shell: bash
+        run: |
+          SHORT_SHA="${HEAD_SHA:0:7}"
+
+          # 1. Evaluate all upstream job statuses
+          GATE_PASSED="true"
+          FAILURE_REASONS=""
+
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            GATE_PASSED="false"
+            FAILURE_REASONS="${FAILURE_REASONS}- **Path Detection (\`changes\`)** failed (\`$CHANGES_RESULT\`).\n"
+          fi
+          if [[ "$SECRET_RESULT" != "success" ]]; then
+            GATE_PASSED="false"
+            FAILURE_REASONS="${FAILURE_REASONS}- **Secret Scan (\`secret-scan\`)** failed (\`$SECRET_RESULT\`).\n"
+          fi
+          if [[ "$BACKEND_RESULT" != "success" && "$BACKEND_RESULT" != "skipped" ]]; then
+            GATE_PASSED="false"
+            FAILURE_REASONS="${FAILURE_REASONS}- **Backend CI (\`backend-ci\`)** failed (\`$BACKEND_RESULT\`).\n"
+          fi
+          if [[ "$FRONTEND_RESULT" != "success" && "$FRONTEND_RESULT" != "skipped" ]]; then
+            GATE_PASSED="false"
+            FAILURE_REASONS="${FAILURE_REASONS}- **Frontend CI (\`frontend-ci\`)** failed (\`$FRONTEND_RESULT\`).\n"
+          fi
+
+          # 2. Build Markdown report into summary.md (hidden marker enables in-place updates)
+          {
+            echo "<!-- ci-gate-summary -->"
+            echo "## PR #${PR_NUMBER} — CI Verification Summary"
+            echo ""
+            if [[ "$GATE_PASSED" == "true" ]]; then
+              echo "> **Gate Verdict: PASSED** — All required checks succeeded (or were safely skipped by path filter). Ready for review/merge."
+            else
+              echo "> **Gate Verdict: FAILED** — Merge blocked until the failing check(s) below are resolved."
+            fi
+            echo ""
+            echo "### 1. Pull Request & Run Details"
+            echo "| Metadata | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Pull Request** | [#${PR_NUMBER} — ${PR_TITLE}](${PR_URL}) |"
+            echo "| **Branch Flow** | \`${HEAD_REF}\` → \`${BASE_REF}\` |"
+            echo "| **Head Commit SHA** | \`${SHORT_SHA}\` (\`${HEAD_SHA}\`) |"
+            echo "| **Triggered By** | @${ACTOR} |"
+            echo "| **Changed Scope** | \`backend: ${BACKEND_CHANGED:-false}\` · \`frontend: ${FRONTEND_CHANGED:-false}\` |"
+            echo "| **Workflow Run** | [View Full Logs & Artifacts](${RUN_URL}) |"
+            echo ""
+            echo "### 2. Job Results & Build Verification"
+            echo "| Job / Gate | Status | Scope & Local Build Output |"
+            echo "| :--- | :--- | :--- |"
+            echo "| **Path Detection** (\`changes\`) | \`${CHANGES_RESULT}\` | Evaluates \`backend/**\`, \`frontend/**\`, and \`.github/**\` diffs |"
+            echo "| **Secret Scan** (\`secret-scan\`) | \`${SECRET_RESULT}\` | Full PR commit history scan (\`fetch-depth: 0\`) |"
+            echo "| **Backend CI** (\`backend-ci\`) | \`${BACKEND_RESULT}\` | Go deps, SCA, lint, unit + integration tests, SonarQube Cloud Gate, local Docker verify (\`${BACKEND_IMAGE_NAME}:pr-${PR_NUMBER}\`, not pushed) |"
+            echo "| **Frontend CI** (\`frontend-ci\`) | \`${FRONTEND_RESULT}\` | Node deps, SCA, lint, unit + integration tests, SonarQube Cloud Gate, local Vite static bundle (\`${FRONTEND_DIR}/dist/\`, not uploaded to S3) |"
+            echo ""
+            echo "### 3. Failure Reports & Downloadable Artifacts (90-Day Retention)"
+            echo "Only security & dependency scanners upload downloadable SARIF files on failure (under **Summary → Artifacts** at the bottom of the run):"
+            echo "- \`results.sarif\` — Uploaded if **Secret Scan** detects leaked credentials in PR commits."
+            echo "- \`trivy-sca-backend.sarif\` — Uploaded if **Backend SCA** detects \`CRITICAL\`/\`HIGH\` Go module CVEs."
+            echo "- \`trivy-sca-frontend.sarif\` — Uploaded if **Frontend SCA** detects \`CRITICAL\`/\`HIGH\` npm dependency CVEs."
+            echo ""
+            echo "**Console & Inline Checks (No Artifact Uploaded):**"
+            echo "- Dependency integrity, static linting (\`golangci-lint\` / ESLint), tests, SonarQube Cloud Quality Gate, local Docker image scan (\`${BACKEND_IMAGE_NAME}:pr-${PR_NUMBER}\`), and Vite production build (\`${FRONTEND_DIR}/dist/\`) report directly in step logs and PR **Files changed** annotations."
+
+            if [[ "$GATE_PASSED" != "true" ]]; then
+              echo ""
+              echo "### Blocking Failures"
+              printf "%b" "$FAILURE_REASONS"
+            fi
+          } > summary.md
+
+          # 3. Publish to Workflow Run Summary tab
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+
+          # 4. Create or update the sticky comment on the PR Conversation tab
+          COMMENT_ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.body | contains("<!-- ci-gate-summary -->")) | .id' | head -n 1 || true)
+
+          if [[ -n "$COMMENT_ID" ]]; then
+            jq -Rs '{body: .}' summary.md | gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" --input - >/dev/null \
+              || echo "::warning::Could not update PR comment (check pull-requests permission or fork PR restriction)."
+          else
+            jq -Rs '{body: .}' summary.md | gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --input - >/dev/null \
+              || echo "::warning::Could not create PR comment (check pull-requests permission or fork PR restriction)."
+          fi
+
+          # 5. Enforce Gate Exit Code after summary & comment are published
+          if [[ "$GATE_PASSED" != "true" ]]; then
+            exit 1
+          fi

@@ -1,0 +1,52 @@
+name: "Secret Scan (TruffleHog)"
+description: "Scans PR commits for leaked secrets using TruffleHog with automatic SARIF artifact & summary"
+
+inputs:
+  github-token:
+    description: "Built-in GITHUB_TOKEN used by TruffleHog to determine PR commit range"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run TruffleHog Secret Scan
+      uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+      with:
+        path: ./
+        # Scan only the commits introduced between the target base branch and PR head
+        base: ${{ github.event.pull_request.base.sha }}
+        head: ${{ github.event.pull_request.head.sha }}
+        # --results=verified,unknown catches both active keys and unverified secrets
+        # --fail exits with code 1 to block PR merge if any secret is detected
+        extra_args: --results=verified,unknown --fail
+
+    # Runs ONLY when exits non-zero.
+    - name: Export SARIF Report on Failure
+      if: failure()
+      shell: bash
+      run: |
+        if ! command -v trufflehog >/dev/null 2>&1; then
+          curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh | sh -s -- -b /usr/local/bin
+        fi
+
+        trufflehog git file://. \
+          --since-commit="${{ github.event.pull_request.base.sha }}" \
+          --branch="${{ github.event.pull_request.head.sha }}" \
+          --results=verified,unknown \
+          --no-update \
+          --sarif > results.sarif || true
+
+        {
+          echo "### TruffleHog Secret Scan Failed"
+          echo "Leaked credentials detected between \`${{ github.event.pull_request.base.sha }}\` and \`${{ github.event.pull_request.head.sha }}\`."
+          echo "- Check **Files changed** annotations or download **results.sarif** under **Artifacts**."
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload SARIF Artifact
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: results.sarif
+        path: results.sarif
+        retention-days: 90

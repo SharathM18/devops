@@ -8,35 +8,33 @@
 monorepo/
 ├── .github/
 │   ├── CODEOWNERS
-│   ├── pull_request_template.md
-│   ├── actions/                             # Reusable internal composite actions
-│   │   ├── setup-runtime/
-│   │   │   └── action.yml                   # Parameterized Go/Java/Python/Node setup + cache
-│   │   ├── secret-scan/
-│   │   │   └── action.yml                   # Gitleaks scan + GitHub Security SARIF upload
-│   │   ├── sonar-scan/
-│   │   │   └── action.yml                   # SonarCloud analysis + Quality Gate check
-│   │   └── docker-build-push/
-│   │       └── action.yml                   # Cloud OIDC login, build, Trivy CVE scan, push
+│   ├── actions/
+│   │   ├── setup-runtime/action.yml      # Installs Go or Node.js + dependency cache
+│   │   ├── secret-scan/action.yml        # Gitleaks scan for leaked credentials
+│   │   ├── sonar-scan/action.yml         # SonarQube Cloud static analysis + Quality Gate
+│   │   └── docker-image/action.yml       # Docker Hub & AWS ECR build, Trivy scan, push & re-tag promote
 │   └── workflows/
-│       ├── ci-pr-validation.yml             # Trigger: pull_request -> [development, main]
-│       ├── cd-dev-deploy.yml                # Trigger: push -> development
-│       └── cd-prod-promote.yml              # Trigger: push -> main (re-tags & deploys)
-├── backend/
-│   ├── src/
-│   ├── tests/
+│       ├── ci-pr-validation.yml          # PR -> [develop, main]: verify, test, scan & PR summary
+│       ├── cd-dev-deploy.yml             # Push -> develop: build sha-<short_sha> + deploy to dev
+│       └── cd-prod-promote.yml           # Push -> main: auto-SemVer tag, re-tag image (no rebuild) + prod deploy
+├── backend/                              # Golang service
+│   ├── cmd/api/main.go
+│   ├── go.mod
 │   ├── Dockerfile
-│   └── sonar-project.properties             # projectKey=xyz-backend, sources=src
-├── frontend/
+│   └── sonar-project.properties
+├── frontend/                             # React + Vite app
 │   ├── src/
-│   ├── tests/
+│   ├── package.json
 │   ├── Dockerfile
-│   └── sonar-project.properties             # projectKey=xyz-frontend, sources=src
-├── deploy/                                  # Used if deploying without external GitOps repo
-│   ├── compose/
-│   │   └── docker-compose.prod.yml
-│   └── scripts/
-│       └── deploy-vm.sh
+│   └── sonar-project.properties
+└── deploy/
+    ├── docker-compose.yml
+    └── scripts/
+        └── deploy.sh                     # Executed on target VM via SSH or AWS SSM
+```
+
+```
+monorepo/
 ├── .pre-commit-config.yaml                  # Local developer hook (gitleaks + basic lint)
 ├── release-please-config.json               # Automated SemVer version bump rules
 └── .release-please-manifest.json            # Tracks current version (e.g., {".": "0.1.0"})

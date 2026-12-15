@@ -1,0 +1,23 @@
+name: "SonarQube Cloud Scan"
+description: "Runs static analysis on SonarQube Cloud and enforces Quality Gate"
+
+inputs:
+  project-dir:
+    description: "Subdirectory to scan from repo root (backend or frontend)"
+    required: true
+  sonarqube-token:
+    description: "SonarQube Cloud authentication token"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: SonarQube Cloud Analysis & Quality Gate
+      uses: SonarSource/sonarqube-scan-action@<COMMIT_SHA> # v4
+      with:
+        projectBaseDir: ${{ inputs.project-dir }}
+        args: >
+          -Dsonar.qualitygate.wait=true
+          -Dsonar.qualitygate.timeout=300
+      env:
+        SONAR_TOKEN: ${{ inputs.sonarqube-token }}

@@ -1,0 +1,37 @@
+name: "SonarQube Server Scan"
+description: "Runs static analysis on self-hosted SonarQube Server and enforces Quality Gate"
+
+inputs:
+  project-dir:
+    description: "Subdirectory to scan from repo root (backend or frontend)"
+    required: true
+  sonarqube-token:
+    description: "SonarQube Server authentication token"
+    required: true
+  sonarqube-host-url:
+    description: "Self-hosted SonarQube Server URL (e.g., https://sonarqube.company.internal)"
+    required: true
+  sonarqube-root-cert:
+    description: "Optional custom CA certificate in PEM format for private TLS/proxy"
+    required: false
+    default: ""
+  skip-signature-verification:
+    description: "Set true only on self-hosted runners without gpg/dirmngr installed"
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: SonarQube Server Analysis & Quality Gate
+      uses: SonarSource/sonarqube-scan-action@<COMMIT_SHA> # v8.5.1
+      with:
+        projectBaseDir: ${{ inputs.project-dir }}
+        skipSignatureVerification: ${{ inputs.skip-signature-verification }}
+        args: >
+          -Dsonar.qualitygate.wait=true
+          -Dsonar.qualitygate.timeout=300
+      env:
+        SONAR_TOKEN: ${{ inputs.sonarqube-token }}
+        SONAR_HOST_URL: ${{ inputs.sonarqube-host-url }}
+        SONAR_ROOT_CERT: ${{ inputs.sonarqube-root-cert }}

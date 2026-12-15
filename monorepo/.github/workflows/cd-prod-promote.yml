@@ -1,0 +1,94 @@
+name: CD Promote Production
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: cd-prod-promote
+  cancel-in-progress: false
+
+jobs:
+  version-and-promote:
+    name: Version & Promote Verified Images
+    runs-on: ubuntu-latest
+    outputs:
+      version_tag: ${{ steps.semver.outputs.version_tag }}
+    steps:
+      - uses: actions/checkout@<COMMIT_SHA> # v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve Source Develop SHA & Next SemVer
+        id: semver
+        shell: bash
+        run: |
+          # Because protect-main enforces Merge Commit only, HEAD^2 is the exact develop commit
+          DEV_SHA=$(git rev-parse --short=7 HEAD^2 2>/dev/null || git rev-parse --short=7 HEAD)
+          echo "source_tag=sha-${DEV_SHA}" >> "$GITHUB_OUTPUT"
+
+          LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
+          CLEAN_VER=${LATEST_TAG#v}
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CLEAN_VER"
+
+          COMMITS=$(git log "${LATEST_TAG}..HEAD" --pretty=format:"%s" 2>/dev/null || git log -n 1 --pretty=format:"%s")
+          if echo "$COMMITS" | grep -qE "^[a-z]+(\(.+\))?!:|BREAKING CHANGE:"; then
+            MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0
+          elif echo "$COMMITS" | grep -qE "^feat(\(.+\))?:"; then
+            MINOR=$((MINOR + 1)); PATCH=0
+          else
+            PATCH=$((PATCH + 1))
+          fi
+
+          NEXT_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+          echo "version_tag=${NEXT_TAG}" >> "$GITHUB_OUTPUT"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$NEXT_TAG" -m "Release $NEXT_TAG"
+          git push origin "$NEXT_TAG"
+
+      - name: Promote Backend Image (No Rebuild)
+        uses: ./.github/actions/docker-image
+        with:
+          mode: "promote"
+          registry-type: ${{ vars.REGISTRY_TYPE || 'dockerhub' }}
+          image-name: "xyz-backend"
+          source-tag: ${{ steps.semver.outputs.source_tag }}
+          target-tags: "${{ steps.semver.outputs.version_tag }},prod-latest"
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
+          aws-role-arn: ${{ secrets.CLOUD_ROLE_ARN }}
+
+      - name: Promote Frontend Image (No Rebuild)
+        uses: ./.github/actions/docker-image
+        with:
+          mode: "promote"
+          registry-type: ${{ vars.REGISTRY_TYPE || 'dockerhub' }}
+          image-name: "xyz-frontend"
+          source-tag: ${{ steps.semver.outputs.source_tag }}
+          target-tags: "${{ steps.semver.outputs.version_tag }},prod-latest"
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
+          aws-role-arn: ${{ secrets.CLOUD_ROLE_ARN }}
+
+  deploy-prod:
+    name: Deploy to Production
+    needs: version-and-promote
+    runs-on: ubuntu-latest
+    environment: prod
+    steps:
+      - uses: actions/checkout@<COMMIT_SHA> # v4
+
+      - name: Deploy Production Release
+        shell: bash
+        run: |
+          chmod +x deploy/scripts/deploy.sh
+          ./deploy/scripts/deploy.sh prod "${{ needs.version-and-promote.outputs.version_tag }}"

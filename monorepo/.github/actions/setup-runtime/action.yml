@@ -1,0 +1,39 @@
+name: "Setup Language Runtime"
+description: "Installs language runtime with dependency caching"
+
+inputs:
+  language:
+    description: "Runtime language name, supported: go and node"
+    required: true
+  version:
+    description: "Runtime language version"
+    required: true
+  working-directory:
+    description: "Subdirectory path from repo root containing backend or frontend"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Validate Runtime Language Input
+      if: inputs.language != 'go' && inputs.language != 'node'
+      shell: bash
+      run: |
+        echo "::error::Unsupported language '${{ inputs.language }}'. Expected 'go' or 'node'."
+        exit 1
+
+    - name: Setup Go
+      if: inputs.language == 'go'
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ inputs.version }}
+        cache: true
+        cache-dependency-path: ${{ inputs.working-directory }}/go.sum
+
+    - name: Setup Node.js
+      if: inputs.language == 'node'
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.version }}
+        cache: "npm"
+        cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
